@@ -1,0 +1,208 @@
+name: Secure CI/CD Pipeline
+
+# Every push and PR is scanned by four independent tools (secrets, SAST,
+# dependency/SCA, container+IaC). Each scanner is allowed to find whatever
+# it finds (continue-on-error) -- the engine job is the only thing that
+# decides whether that matters, by how much, and what to do about it. This
+# keeps "detection" and "decision" cleanly separated, the same way the
+# reference WAF project separated its classifier from its enforcement.
+
+on:
+  push:
+    branches-ignore: ["pipeline-data"]  # that branch is only pipeline-written run history, never source
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  pages: write
+  id-token: write
+
+jobs:
+  # ---------------------------------------------------------------------
+  # 1) Run every scanner. Nothing here can fail the job on its own.
+  # ---------------------------------------------------------------------
+  scan:
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.engine.outputs.decision }}
+      final_score: ${{ steps.engine.outputs.final_score }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Create results directory
+        run: mkdir -p security-results
+
+      - name: Secret scan (gitleaks)
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source="/repo" --no-git \
+            --report-format=json --report-path=/repo/security-results/gitleaks.json \
+            --exit-code=0
+
+      - name: Static analysis (Semgrep)
+        continue-on-error: true
+        run: |
+          pip install --quiet semgrep
+          semgrep --config auto --json --output security-results/semgrep.json app/ || true
+
+      - name: Dependency / supply-chain scan (pip-audit)
+        continue-on-error: true
+        run: |
+          pip install --quiet pip-audit
+          pip-audit -r app/requirements.txt -f json -o security-results/pip-audit.json || true
+
+      - name: Build container image for scanning
+        continue-on-error: true
+        run: docker build -t secpipe-app:ci app/
+
+      - name: Container image scan (Trivy)
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/repo" -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image --format json --output /repo/security-results/trivy-image.json \
+            secpipe-app:ci
+
+      - name: IaC / Dockerfile config scan (Trivy)
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/repo" aquasec/trivy:latest config \
+            --format json --output /repo/security-results/trivy-config.json /repo/app
+
+      - name: Install engine dependencies
+        run: pip install --quiet -r engine/requirements.txt
+
+      - name: Run the risk engine (rules + ML -> decision)
+        id: engine
+        run: |
+          python -m engine.run_engine \
+            --results-dir security-results \
+            --requirements app/requirements.txt \
+            --runs-dir data/runs
+
+      - name: Upload run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-report-${{ github.run_id }}
+          path: data/runs/*.json
+
+      - name: Commit run report to history branch
+        if: always()
+        run: |
+          git config user.name "secpipe-bot"
+          git config user.email "secpipe-bot@users.noreply.github.com"
+
+          # Stash the report(s) this job just produced before touching branches.
+          mkdir -p /tmp/new-reports
+          cp data/runs/*.json /tmp/new-reports/ 2>/dev/null || true
+
+          git fetch origin pipeline-data 2>/dev/null || true
+          if git show-ref --verify --quiet refs/remotes/origin/pipeline-data; then
+            git checkout -B pipeline-data origin/pipeline-data
+          else
+            git checkout --orphan pipeline-data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          mkdir -p data/runs
+          cp /tmp/new-reports/*.json data/runs/ 2>/dev/null || true
+          git add data/runs
+          git commit -m "run report: ${{ github.sha }} (${{ steps.engine.outputs.decision }})" || echo "nothing new to commit"
+          git push origin HEAD:pipeline-data
+
+  # ---------------------------------------------------------------------
+  # 2) Quarantine: hold for a human reviewer via a protected environment.
+  #    Configure the "quarantine-review" environment's required reviewers
+  #    in the repo's Settings -> Environments to make this a real approval
+  #    gate, not just a label.
+  # ---------------------------------------------------------------------
+  quarantine-review:
+    needs: scan
+    if: needs.scan.outputs.decision == 'QUARANTINE'
+    runs-on: ubuntu-latest
+    environment: quarantine-review
+    steps:
+      - run: echo "Build approved by a reviewer after quarantine. Proceeding."
+
+  # ---------------------------------------------------------------------
+  # 3) Auto-remediate: the engine already bumped the vulnerable pin(s)
+  #    during the scan job; open a PR with that diff instead of just
+  #    warning about it.
+  # ---------------------------------------------------------------------
+  auto-remediate:
+    needs: scan
+    if: needs.scan.outputs.decision == 'AUTO_REMEDIATE'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r engine/requirements.txt
+      - name: Re-run scanners + engine to reproduce the remediation diff
+        run: |
+          mkdir -p security-results
+          pip install --quiet pip-audit
+          pip-audit -r app/requirements.txt -f json -o security-results/pip-audit.json || true
+          python -m engine.run_engine --results-dir security-results --requirements app/requirements.txt --runs-dir data/runs
+      - name: Open pull request with the dependency bump
+        uses: peter-evans/create-pull-request@v6
+        with:
+          commit-message: "fix(deps): auto-remediate vulnerable dependency pin(s)"
+          title: "Auto-remediation: bump vulnerable dependency pin(s)"
+          body: |
+            Opened automatically by the secure CI/CD pipeline's policy engine.
+            A dependency scan found vulnerable package(s) with a known fixed
+            version and no higher-severity issue blocking the build, so the
+            engine chose AUTO_REMEDIATE instead of BLOCK or QUARANTINE.
+
+            See the run report artifact on this workflow run for full details.
+          branch: auto-remediate/${{ github.run_id }}
+          add-paths: app/requirements.txt
+
+  # ---------------------------------------------------------------------
+  # 4) Deploy: only reached if the build was accepted outright, or after
+  #    a human approves the quarantine gate above.
+  # ---------------------------------------------------------------------
+  deploy:
+    needs: [scan, quarantine-review]
+    if: |
+      always() &&
+      needs.scan.result == 'success' &&
+      (needs.scan.outputs.decision == 'ACCEPT_CLEAN' || needs.scan.outputs.decision == 'ACCEPT_WARN' ||
+       needs.quarantine-review.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Deploying build ${{ github.sha }} (decision: ${{ needs.scan.outputs.decision }})"
+
+  # ---------------------------------------------------------------------
+  # 5) Dashboard: regenerate the static site from the full run history
+  #    and publish it to GitHub Pages, every time.
+  # ---------------------------------------------------------------------
+  publish-dashboard:
+    needs: scan
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch full run history
+        run: |
+          git fetch origin pipeline-data 2>/dev/null || true
+          rm -rf data/runs
+          git checkout origin/pipeline-data -- data/runs 2>/dev/null || mkdir -p data/runs
+      - name: Generate static dashboard
+        run: python dashboard/generate_dashboard.py --runs-dir data/runs --out site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4

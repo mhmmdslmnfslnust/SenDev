@@ -1,0 +1,16 @@
+.venv/
+.venv-app/
+__pycache__/
+*.pyc
+site/
+security-results/
+demo/local-dashboard-data/
+data/runs/*.json
+!data/runs/.gitkeep
+*.egg-info/
+.pytest_cache/
+
+# Not part of this project: reference screenshot, and a VS Code extension's
+# own scaffolding that appeared in this folder unrelated to our work.
+WhatsApp Image*.jpeg
+.github/modernize/

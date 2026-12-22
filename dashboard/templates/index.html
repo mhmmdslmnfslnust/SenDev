@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Secure CI/CD Pipeline — Dashboard</title>
+<link rel="stylesheet" href="static/dashboard.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <h1>Secure CI/CD Pipeline <span class="subtitle">build &amp; supply-chain risk dashboard</span></h1>
+      <div id="repo-pill" class="repo-pill"></div>
+    </div>
+  </header>
+
+  <main>
+    <section id="stats" class="stats-grid"></section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Pipeline runs</h2>
+        <div id="filters" class="filters"></div>
+      </div>
+      <div id="runs-table-wrap">
+        <table id="runs-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Branch</th>
+              <th>Commit</th>
+              <th>Decision</th>
+              <th>Score</th>
+              <th>Findings</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="runs-tbody"></tbody>
+        </table>
+      </div>
+      <p id="empty-state" class="empty-state" hidden>
+        No pipeline runs recorded yet. Push a commit to trigger the workflow —
+        this page is regenerated and redeployed after every run.
+      </p>
+    </section>
+
+    <section id="detail-panel" class="panel detail-panel" hidden></section>
+  </main>
+
+  <footer>
+    Generated automatically by <code>dashboard/generate_dashboard.py</code> as the final stage of the
+    secure CI/CD pipeline. This page never has write access to anything — Quarantine reviews and
+    remediation PRs happen through GitHub itself, linked from each run below.
+  </footer>
+
+  <script src="static/data.js"></script>
+  <script src="static/dashboard.js"></script>
+</body>
+</html>

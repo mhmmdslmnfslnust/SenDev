@@ -1,0 +1,1 @@
+{"dependencies": [{"name": "urllib3", "version": "1.25.9", "vulns": [{"id": "CVE-2021-33503", "fix_versions": ["1.26.5"], "description": "ReDoS in urllib3"}]}]}

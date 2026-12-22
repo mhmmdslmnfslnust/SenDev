@@ -1,0 +1,1 @@
+[{"RuleID": "aws-access-key", "Description": "AWS Access Key", "File": "app/config.py", "StartLine": 8}]

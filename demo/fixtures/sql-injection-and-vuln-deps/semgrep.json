@@ -1,0 +1,4 @@
+{"results": [
+  {"check_id": "python.lang.security.audit.sql-injection", "path": "app/legacy_search.py", "start": {"line": 20},
+   "extra": {"severity": "ERROR", "message": "Possible SQL injection via string concatenation", "metadata": {"confidence": "HIGH"}}}
+]}
