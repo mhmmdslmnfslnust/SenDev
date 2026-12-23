@@ -10,6 +10,18 @@ data/runs/*.json
 *.egg-info/
 .pytest_cache/
 
+# LaTeX build artifacts (presentation.pdf and .tex are kept)
+docs/presentation/*.aux
+docs/presentation/*.log
+docs/presentation/*.nav
+docs/presentation/*.out
+docs/presentation/*.snm
+docs/presentation/*.toc
+docs/presentation/*.vrb
+docs/presentation/*.fls
+docs/presentation/*.fdb_latexmk
+docs/presentation/*.synctex.gz
+
 # Not part of this project: reference screenshot, and a VS Code extension's
 # own scaffolding that appeared in this folder unrelated to our work.
 WhatsApp Image*.jpeg
