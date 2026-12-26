@@ -20,7 +20,13 @@ import os
 import sys
 from pathlib import Path
 
-from .collectors import collect_gitleaks, collect_pip_audit, collect_semgrep, collect_trivy
+from .collectors import (
+    collect_gitleaks,
+    collect_pip_audit,
+    collect_semgrep,
+    collect_trivy,
+    collect_zizmor,
+)
 from .remediate import apply_remediation
 from .report import build_record, save
 from .rules import check_manifest
@@ -56,6 +62,7 @@ def main() -> int:
     findings += collect_pip_audit(results_dir / "pip-audit.json")
     findings += collect_trivy(results_dir / "trivy-image.json")
     findings += collect_trivy(results_dir / "trivy-config.json")
+    findings += collect_zizmor(results_dir / "zizmor.json")
     findings += check_manifest(_read_requirement_names(requirements_path))
 
     decision = decide(findings)

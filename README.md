@@ -1,20 +1,24 @@
 # Secure CI/CD Pipeline
 
 An automated CI/CD pipeline that scans every push/PR for secrets,
-insecure code, vulnerable dependencies, and container/IaC
-misconfigurations, scores the combined risk with a rule-based engine
-blended with a trained ML classifier, and automatically applies one of
-four mitigation strategies - **Block**, **Quarantine** (human approval
-gate), **Auto-Remediate** (opens a PR), or **Accept** (with or without a
-logged warning) - then publishes every decision, with its rationale, to a
-live dashboard.
+insecure code, vulnerable dependencies, container/IaC misconfigurations,
+and misconfigurations **in the pipeline's own workflow definition**,
+scores the combined risk with a rule-based engine blended with a trained
+ML classifier, and automatically applies one of four mitigation
+strategies - **Block**, **Quarantine** (human approval gate),
+**Auto-Remediate** (opens a PR), or **Accept** (with or without a logged
+warning) - then publishes every decision, with its rationale, to a live
+dashboard.
 
 It's the CI/CD-pipeline counterpart of a rule+ML Web Application
 Firewall: instead of classifying HTTP requests as attack/benign, it
 classifies pipeline runs as safe-to-ship or not. See
 [docs/REPORT.md](docs/REPORT.md) for the security concepts this
-demonstrates and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it
-all fits together.
+demonstrates, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it all
+fits together, and **[docs/CASE_STUDY.md](docs/CASE_STUDY.md)** for the
+research behind this version: what already exists, what this project
+adds, whether the coverage and speed are actually sufficient, and every
+limitation found along the way.
 
 ## Layout
 
@@ -68,6 +72,17 @@ python -m http.server --directory demo/local-dashboard-data/site 8000
 | Insecure code (SAST) | [Semgrep](https://semgrep.dev/) | `--config auto` gives broad OWASP-style coverage without writing rules by hand |
 | Vulnerable dependencies (SCA) | [pip-audit](https://github.com/pypa/pip-audit) | Official PyPA tool, queries the OSV/PyPI advisory database |
 | Container & IaC misconfig | [Trivy](https://aquasecurity.github.io/trivy/) | One tool covers both the built image and the Dockerfile itself |
+| CI/CD workflow misconfig | [zizmor](https://docs.zizmor.sh/) | Audits the workflow YAML itself (excessive permissions, unpinned actions, credential persistence, template injection) - the pipeline's own config, not the app it builds |
 
 Every tool's raw output is treated as *evidence*, not a verdict - the
 engine in `engine/` is the only thing that decides what happens next.
+
+## Speed
+
+The five scanners run as five **parallel GitHub Actions jobs**, not
+sequential steps in one job (GitHub Actions never parallelizes steps
+within a single job - only jobs run concurrently). A dedicated
+`aggregate` job downloads every scanner's JSON artifact and runs the
+decision engine once everything has finished. See
+[docs/CASE_STUDY.md](docs/CASE_STUDY.md) for the reasoning and the Trivy
+vulnerability-DB caching added alongside it.

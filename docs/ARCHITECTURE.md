@@ -10,39 +10,47 @@ classifier, and applies one of four mitigation strategies -- the same
 to the pipeline instead of to HTTP traffic.
 
 ```
-            push / PR
-                |
-                v
-     +-------------------+
-     |   scan (job)      |  gitleaks · Semgrep · pip-audit · Trivy(image) · Trivy(config)
-     |  each scanner can |  -> writes raw JSON to security-results/
-     |  fail; job doesn't|
-     +---------+---------+
-               |
-               v
-     +-------------------+
-     |   engine/          |  collectors -> Finding objects
-     |  run_engine.py     |  + custom manifest rules (blocklist / typosquat)
-     |                    |  -> rules.rule_score()        (deterministic)
-     |                    |  -> ml_model.predict_probability()  (learned)
-     |                    |  -> strategy.decide()          (final call)
-     +---------+---------+
-               |
-     +---------+-----------------------------+
-     |         |              |               |
-     v         v              v               v
-   BLOCK   QUARANTINE   AUTO_REMEDIATE    ACCEPT_WARN / ACCEPT_CLEAN
-  (fail    (GitHub      (apply version    (log + continue)
-   job)     Environment  bump, open PR)
-            manual
-            approval)
-               |
-               v
-     +-------------------+
-     |  publish-dashboard |  regenerates a static site from data/runs/*.json
-     |  (runs every time) |  and deploys it to GitHub Pages
-     +-------------------+
+                                  push / PR
+                                      |
+          +--------------+-----------+-----------+--------------+
+          v              v            v           v              v
+   scan-secrets    scan-sast   scan-dependencies  scan-container  scan-workflow
+   (gitleaks)       (Semgrep)    (pip-audit)      (Trivy image+   (zizmor on the
+                                                     config)        workflow YAML
+                                                                     itself)
+          |              |            |                 |              |
+          +--------------+-----------+-----------------+--------------+
+                                      |  (5 parallel jobs -> 5 JSON artifacts)
+                                      v
+                         +-------------------------+
+                         |   aggregate (job)       |  collectors -> Finding objects
+                         |   engine/run_engine.py  |  + custom manifest rules (blocklist / typosquat)
+                         |                         |  -> rules.rule_score()        (deterministic)
+                         |                         |  -> ml_model.predict_probability()  (learned)
+                         |                         |  -> strategy.decide()          (final call)
+                         +------------+------------+
+                                      |
+          +---------------------------+-----------------------------+
+          |              |              |                             |
+          v              v              v                             v
+        BLOCK       QUARANTINE   AUTO_REMEDIATE              ACCEPT_WARN / ACCEPT_CLEAN
+      (fail job)    (GitHub      (apply version              (log + continue)
+                     Environment  bump, open PR)
+                     manual
+                     approval)
+                                      |
+                                      v
+                         +-------------------------+
+                         |     publish-dashboard    |  regenerates a static site from data/runs/*.json
+                         |     (runs every time)     |  and deploys it to GitHub Pages
+                         +-------------------------+
 ```
+
+The five scanners run as **separate, parallel jobs** rather than sequential
+steps in one job, specifically to cut wall-clock latency -- GitHub Actions
+only parallelizes at the job level, never across steps within one job.
+See `docs/CASE_STUDY.md` ("Is it fast enough?") for the measurement behind
+this change; it was not the original design.
 
 ## Why this shape
 
@@ -72,6 +80,12 @@ every push. It intentionally contains:
   dependencies in `app/requirements.txt` for pip-audit to catch.
 - A `Dockerfile` with an older base image and no non-root `USER`, for
   Trivy's image/config scan to catch.
+
+The workflow file itself (`.github/workflows/secure-pipeline.yml`) is a
+sixth, self-referential target: `engine/collectors/zizmor.py` feeds its
+findings into the same `Finding`/scoring pipeline as everything else, so
+the pipeline's own configuration is scanned the same way the app it
+builds is. See `docs/CASE_STUDY.md` for why this was added.
 
 ### Collectors (`engine/collectors/`)
 One module per tool. Each turns that tool's own JSON dialect into the
@@ -133,8 +147,9 @@ can always answer "why was this blocked/allowed?".
 
 ### Dashboard (`dashboard/`)
 A static site (`generate_dashboard.py` + plain HTML/CSS/JS, no server, no
-external JS dependency) built from `data/runs/index.json` and the
-per-run detail files. It is regenerated and redeployed to GitHub Pages
+external JS dependency) built by globbing every self-contained JSON file
+under `data/runs/` (deliberately no shared index file -- see "Run history
+storage" below). It is regenerated and redeployed to GitHub Pages
 after every pipeline run, so it's itself continuously delivered rather
 than something the team maintains by hand. For `QUARANTINE` runs it links
 straight to that run's GitHub Actions page, where the real approval gate
@@ -145,14 +160,33 @@ control.
 
 Run reports are committed to a dedicated `pipeline-data` branch (not
 `main`) so the application's own history stays clean while still giving
-the dashboard a durable, append-only record across runs.
+the dashboard a durable, append-only record across runs. Each run writes
+its own self-contained JSON file (no shared index) specifically because a
+shared index would be clobbered, not merged, by concurrent/sequential CI
+jobs that each only ever see their own single new run on checkout.
 
 ## Limitations / future work
 
+A full, evidence-based treatment of all of these -- including what this
+project adds beyond existing tools, and why each limitation was judged
+acceptable or not -- is in **`docs/CASE_STUDY.md`**. Summary:
+
+- The ML model's 11 features (`engine/features.py`) are almost entirely
+  linear transforms of the same findings `rule_score()` already consumes
+  (and `rule_score` itself is literally one of the 11 features), so the
+  "rule + ML ensemble" framing overstates how independent the two halves
+  actually are. It is better described as a learned, non-linear
+  re-weighting of the rule-based signal than a second, orthogonal model.
 - The ML model is trained on **synthetic**, documented labels, not real
   historical pipeline data - there isn't any for a new student project.
   A real deployment would log `(features, human-reviewed outcome)` pairs
   over time and retrain on those.
+- Secret detection's hard, unconditional BLOCK sits on top of a tool
+  (gitleaks) with a documented ~46% precision in independent benchmarking
+  - a real deployment risks noisy, disruptive false-positive blocks
+  unless findings are triaged or allowlisted (partially addressed here
+  via `.gitleaks.toml`, but that is a path-based mitigation, not a
+  precision fix).
 - Severity for pip-audit findings is inferred heuristically (pip-audit
   itself doesn't assign one); a production version would enrich via the
   CVE's actual CVSS score.
@@ -161,3 +195,6 @@ the dashboard a durable, append-only record across runs.
   incidents.
 - Typosquat detection uses a small, illustrative reference package list;
   a real version would check against the full PyPI/npm namespace.
+- zizmor's offline audits (`--no-online-audits`) are the only ones run in
+  CI; its online checks (e.g. known-vulnerable-actions) need network
+  access this project doesn't grant the scanner.

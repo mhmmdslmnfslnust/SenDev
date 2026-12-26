@@ -26,6 +26,10 @@ CATEGORY_MULTIPLIER = {
     "dependency": 0.9,
     "container": 0.85,
     "iac": 0.8,
+    # Pipeline-configuration hygiene (zizmor): real supply-chain hardening,
+    # but one step removed from an immediately exploitable runtime flaw in
+    # the scanned app itself, so it weighs the least of all categories.
+    "workflow": 0.7,
 }
 
 

@@ -12,12 +12,12 @@ from typing import Optional
 
 SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
 
-CATEGORIES = ("secret", "sast", "dependency", "container", "iac")
+CATEGORIES = ("secret", "sast", "dependency", "container", "iac", "workflow")
 
 
 @dataclass
 class Finding:
-    tool: str  # "gitleaks" | "semgrep" | "pip-audit" | "trivy"
+    tool: str  # "gitleaks" | "semgrep" | "pip-audit" | "trivy" | "zizmor" | "custom-rules"
     category: str  # one of CATEGORIES
     severity: str  # CRITICAL | HIGH | MEDIUM | LOW | INFO
     rule_id: str

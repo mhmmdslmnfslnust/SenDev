@@ -1,0 +1,27 @@
+# Gitleaks allowlist.
+#
+# Generic secret-detection rulesets have a documented, non-trivial false
+# positive rate: Basak, Cox, Reaves & Williams ("A Comparative Study of
+# Software Secrets Reporting by Secret Detection Tools", NCSU, ESEM 2022)
+# measured Gitleaks at 46% precision (and 88% recall) on their benchmark,
+# with most false positives traced to broad regex rules matching test
+# fixtures and example/placeholder values rather than real credentials.
+#
+# This project's strategy engine treats any CRITICAL secret finding as an
+# unconditional BLOCK regardless of score (see engine/strategy.py) -- a
+# deliberate zero-trust choice. Given that, a 46%-precision tool feeding
+# a hard, non-overridable gate is a real risk of noisy blocks, not just a
+# nuisance. The allowlist below keeps that zero-trust rule for anything
+# that looks like a real credential in real source, while excluding the
+# paths that are *known*, by construction, to only ever contain canned
+# demo/test fixtures -- not a weakening of the rule, a scoping of it.
+title = "secure-cicd-pipeline gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+  paths = [
+    '''demo/fixtures/.*''',
+    '''(^|/)tests?/.*''',
+  ]

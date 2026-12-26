@@ -1,11 +1,25 @@
 name: Secure CI/CD Pipeline
 
-# Every push and PR is scanned by four independent tools (secrets, SAST,
-# dependency/SCA, container+IaC). Each scanner is allowed to find whatever
-# it finds (continue-on-error) -- the engine job is the only thing that
-# decides whether that matters, by how much, and what to do about it. This
-# keeps "detection" and "decision" cleanly separated, the same way the
-# reference WAF project separated its classifier from its enforcement.
+# Five independent scanners run in parallel jobs (secrets, SAST,
+# dependency/SCA, container+IaC, and the workflow's own configuration).
+# Each scanner is allowed to find whatever it finds -- the aggregate job is
+# the only thing that decides whether that matters, by how much, and what
+# to do about it. This keeps "detection" and "decision" cleanly separated,
+# the same way the reference WAF project separated its classifier from its
+# enforcement.
+#
+# Scanners run as parallel jobs rather than sequential steps in one job
+# (see docs/CASE_STUDY.md, "Is it fast enough?") because GitHub Actions
+# only parallelizes at the job level -- steps inside one job always run
+# strictly in sequence. Splitting independent, non-dependent scan work
+# into its own job each cuts wall-clock latency without reducing coverage.
+# This project's third-party actions are pinned to a commit SHA rather
+# than a mutable tag, and job permissions are scoped to the minimum each
+# job needs -- both are fixes applied after this workflow's own
+# configuration was run through zizmor (see the scan-workflow job) during
+# the case study, which is a direct, evidence-based result of this
+# project's "secure CI/CD pipeline" scope: the pipeline's own config is
+# now scanned the same way the app it builds is.
 
 on:
   push:
@@ -15,51 +29,102 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   # ---------------------------------------------------------------------
-  # 1) Run every scanner. Nothing here can fail the job on its own.
+  # Scanners: five independent jobs, each producing one JSON artifact.
+  # Nothing here can fail the workflow on its own -- the aggregate job
+  # is the only thing that decides that.
   # ---------------------------------------------------------------------
-  scan:
+  scan-secrets:
     runs-on: ubuntu-latest
-    outputs:
-      decision: ${{ steps.engine.outputs.decision }}
-      final_score: ${{ steps.engine.outputs.final_score }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Create results directory
-        run: mkdir -p security-results
+          persist-credentials: false
 
       - name: Secret scan (gitleaks)
         continue-on-error: true
         run: |
+          mkdir -p security-results
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
-            detect --source="/repo" --no-git \
+            detect --source="/repo" --no-git --config=/repo/.gitleaks.toml \
             --report-format=json --report-path=/repo/security-results/gitleaks.json \
             --exit-code=0
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scan-secrets
+          path: security-results/gitleaks.json
+          if-no-files-found: ignore
+
+  scan-sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
 
       - name: Static analysis (Semgrep)
         continue-on-error: true
         run: |
+          mkdir -p security-results
           pip install --quiet semgrep
           semgrep --config auto --json --output security-results/semgrep.json app/ || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scan-sast
+          path: security-results/semgrep.json
+          if-no-files-found: ignore
+
+  scan-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
 
       - name: Dependency / supply-chain scan (pip-audit)
         continue-on-error: true
         run: |
+          mkdir -p security-results
           pip install --quiet pip-audit
           pip-audit -r app/requirements.txt -f json -o security-results/pip-audit.json || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scan-dependencies
+          path: security-results/pip-audit.json
+          if-no-files-found: ignore
+
+  scan-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - id: date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      # Trivy's vulnerability DB is tens of MB and otherwise re-downloaded
+      # on every single run; cache it by day so most runs reuse it.
+      - name: Cache Trivy vulnerability DB
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .trivy-cache
+          key: trivy-db-${{ steps.date.outputs.date }}
+          restore-keys: trivy-db-
 
       - name: Build container image for scanning
         continue-on-error: true
@@ -68,15 +133,90 @@ jobs:
       - name: Container image scan (Trivy)
         continue-on-error: true
         run: |
-          docker run --rm -v "$PWD:/repo" -v /var/run/docker.sock:/var/run/docker.sock \
+          mkdir -p security-results .trivy-cache
+          docker run --rm -v "$PWD:/repo" -v "$PWD/.trivy-cache:/root/.cache/trivy" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:latest image --format json --output /repo/security-results/trivy-image.json \
             secpipe-app:ci
 
       - name: IaC / Dockerfile config scan (Trivy)
         continue-on-error: true
         run: |
-          docker run --rm -v "$PWD:/repo" aquasec/trivy:latest config \
+          mkdir -p security-results .trivy-cache
+          docker run --rm -v "$PWD:/repo" -v "$PWD/.trivy-cache:/root/.cache/trivy" \
+            aquasec/trivy:latest config \
             --format json --output /repo/security-results/trivy-config.json /repo/app
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scan-container
+          path: |
+            security-results/trivy-image.json
+            security-results/trivy-config.json
+          if-no-files-found: ignore
+
+  # Scans the workflow's *own* YAML configuration -- excessive permissions,
+  # unpinned third-party actions, credential persistence, template
+  # injection -- a different threat surface than the other four scanners,
+  # none of which look at the pipeline definition at all.
+  scan-workflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Workflow config scan (zizmor)
+        continue-on-error: true
+        run: |
+          mkdir -p security-results
+          pip install --quiet zizmor
+          zizmor --format json --no-online-audits .github/workflows/ > security-results/zizmor.json || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scan-workflow
+          path: security-results/zizmor.json
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Aggregate: collect every scanner's artifact, run the rules+ML engine,
+  # and commit the run report to pipeline-data history. This is the only
+  # job that turns raw findings into a decision.
+  # ---------------------------------------------------------------------
+  aggregate:
+    needs: [scan-secrets, scan-sast, scan-dependencies, scan-container, scan-workflow]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      decision: ${{ steps.engine.outputs.decision }}
+      final_score: ${{ steps.engine.outputs.final_score }}
+    steps:
+      # persist-credentials is intentionally left at its default (true)
+      # here, unlike every other checkout in this workflow: this job's
+      # last step needs the checked-out token to `git push` the
+      # pipeline-data branch. Accepted and documented rather than
+      # silently flagged by zizmor (see docs/CASE_STUDY.md).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 # zizmor: ignore[artipacked]
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Download every scanner's results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: scan-*
+          path: security-results
+          merge-multiple: true
 
       - name: Install engine dependencies
         run: pip install --quiet -r engine/requirements.txt
@@ -91,13 +231,21 @@ jobs:
 
       - name: Upload run report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: run-report-${{ github.run_id }}
           path: data/runs/*.json
 
       - name: Commit run report to history branch
         if: always()
+        env:
+          # Passed in via env rather than interpolated directly into the
+          # script (zizmor's "template-injection" audit) -- github.sha and
+          # the engine's own output aren't attacker-controlled here, but
+          # keeping every ${{ }} out of run: bodies is a cheap, blanket
+          # defense against that class of injection regardless.
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_DECISION: ${{ steps.engine.outputs.decision }}
         run: |
           git config user.name "secpipe-bot"
           git config user.email "secpipe-bot@users.noreply.github.com"
@@ -117,35 +265,40 @@ jobs:
           mkdir -p data/runs
           cp /tmp/new-reports/*.json data/runs/ 2>/dev/null || true
           git add data/runs
-          git commit -m "run report: ${{ github.sha }} (${{ steps.engine.outputs.decision }})" || echo "nothing new to commit"
+          git commit -m "run report: $BUILD_SHA ($BUILD_DECISION)" || echo "nothing new to commit"
           git push origin HEAD:pipeline-data
 
   # ---------------------------------------------------------------------
-  # 2) Quarantine: hold for a human reviewer via a protected environment.
-  #    Configure the "quarantine-review" environment's required reviewers
-  #    in the repo's Settings -> Environments to make this a real approval
-  #    gate, not just a label.
+  # Quarantine: hold for a human reviewer via a protected environment.
+  # Configure the "quarantine-review" environment's required reviewers
+  # in the repo's Settings -> Environments to make this a real approval
+  # gate, not just a label.
   # ---------------------------------------------------------------------
   quarantine-review:
-    needs: scan
-    if: needs.scan.outputs.decision == 'QUARANTINE'
+    needs: aggregate
+    if: needs.aggregate.outputs.decision == 'QUARANTINE'
     runs-on: ubuntu-latest
     environment: quarantine-review
     steps:
       - run: echo "Build approved by a reviewer after quarantine. Proceeding."
 
   # ---------------------------------------------------------------------
-  # 3) Auto-remediate: the engine already bumped the vulnerable pin(s)
-  #    during the scan job; open a PR with that diff instead of just
-  #    warning about it.
+  # Auto-remediate: the engine already bumped the vulnerable pin(s)
+  # during the aggregate job; open a PR with that diff instead of just
+  # warning about it.
   # ---------------------------------------------------------------------
   auto-remediate:
-    needs: scan
-    if: needs.scan.outputs.decision == 'AUTO_REMEDIATE'
+    needs: aggregate
+    if: needs.aggregate.outputs.decision == 'AUTO_REMEDIATE'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - run: pip install --quiet -r engine/requirements.txt
@@ -156,7 +309,7 @@ jobs:
           pip-audit -r app/requirements.txt -f json -o security-results/pip-audit.json || true
           python -m engine.run_engine --results-dir security-results --requirements app/requirements.txt --runs-dir data/runs
       - name: Open pull request with the dependency bump
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6
         with:
           commit-message: "fix(deps): auto-remediate vulnerable dependency pin(s)"
           title: "Auto-remediation: bump vulnerable dependency pin(s)"
@@ -171,30 +324,40 @@ jobs:
           add-paths: app/requirements.txt
 
   # ---------------------------------------------------------------------
-  # 4) Deploy: only reached if the build was accepted outright, or after
-  #    a human approves the quarantine gate above.
+  # Deploy: only reached if the build was accepted outright, or after
+  # a human approves the quarantine gate above.
   # ---------------------------------------------------------------------
   deploy:
-    needs: [scan, quarantine-review]
+    needs: [aggregate, quarantine-review]
     if: |
       always() &&
-      needs.scan.result == 'success' &&
-      (needs.scan.outputs.decision == 'ACCEPT_CLEAN' || needs.scan.outputs.decision == 'ACCEPT_WARN' ||
+      needs.aggregate.result == 'success' &&
+      (needs.aggregate.outputs.decision == 'ACCEPT_CLEAN' || needs.aggregate.outputs.decision == 'ACCEPT_WARN' ||
        needs.quarantine-review.result == 'success')
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Deploying build ${{ github.sha }} (decision: ${{ needs.scan.outputs.decision }})"
+      - name: Deploy
+        env:
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_DECISION: ${{ needs.aggregate.outputs.decision }}
+        run: |
+          echo "Deploying build $BUILD_SHA (decision: $BUILD_DECISION)"
 
   # ---------------------------------------------------------------------
-  # 5) Dashboard: regenerate the static site from the full run history
-  #    and publish it to GitHub Pages, every time.
+  # Dashboard: regenerate the static site from the full run history
+  # and publish it to GitHub Pages, every time.
   # ---------------------------------------------------------------------
   publish-dashboard:
-    needs: scan
+    needs: aggregate
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Fetch full run history
         run: |
           git fetch origin pipeline-data 2>/dev/null || true
@@ -202,7 +365,7 @@ jobs:
           git checkout origin/pipeline-data -- data/runs 2>/dev/null || mkdir -p data/runs
       - name: Generate static dashboard
         run: python dashboard/generate_dashboard.py --runs-dir data/runs --out site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: site
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
