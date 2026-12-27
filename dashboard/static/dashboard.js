@@ -152,8 +152,29 @@
     }
   }
 
+  function initThemeToggle() {
+    const btn = document.getElementById("theme-toggle");
+
+    function paint() {
+      const theme = document.documentElement.getAttribute("data-theme") || "dark";
+      btn.textContent = theme === "light" ? "\u263E" : "\u2600";
+      btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+    }
+
+    btn.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = current === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("sendev-theme", next);
+      paint();
+    });
+
+    paint();
+  }
+
   renderStats();
   renderFilters();
   renderTable();
   renderRepoPill();
+  initThemeToggle();
 })();

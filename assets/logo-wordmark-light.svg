@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 240" width="900" height="240">
+  <defs>
+    <linearGradient id="barGrad3" x1="146" y1="0" x2="366" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f3b13c"/>
+      <stop offset="1" stop-color="#5aa9ff"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(8,2) scale(0.4578)">
+    <rect width="512" height="512" rx="104" fill="#10151f"/>
+    <text x="256" y="318" text-anchor="middle"
+          font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="236"
+          letter-spacing="-10">
+      <tspan fill="#eef1f7">S</tspan><tspan fill="#f3b13c">D</tspan>
+    </text>
+    <rect x="146" y="348" width="220" height="14" rx="7" fill="url(#barGrad3)"/>
+  </g>
+
+  <text x="290" y="140" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="92"
+        fill="#161b26" letter-spacing="-1">Sen<tspan fill="#c9790a">Dev</tspan></text>
+  <text x="292" y="185" font-family="Courier New, monospace" font-weight="600" font-size="28"
+        fill="#5b6475" letter-spacing="1">SECURE CI/CD PIPELINE</text>
+</svg>

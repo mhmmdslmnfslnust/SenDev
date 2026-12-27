@@ -1,4 +1,6 @@
-# Secure CI/CD Pipeline
+<p align="center"><img src="assets/logo-wordmark-light.svg" width="360" alt="SenDev"></p>
+
+# SenDev — Secure CI/CD Pipeline
 
 An automated CI/CD pipeline that scans every push/PR for secrets,
 insecure code, vulnerable dependencies, container/IaC misconfigurations,
@@ -13,9 +15,8 @@ dashboard.
 It's the CI/CD-pipeline counterpart of a rule+ML Web Application
 Firewall: instead of classifying HTTP requests as attack/benign, it
 classifies pipeline runs as safe-to-ship or not. See
-[docs/REPORT.md](docs/REPORT.md) for the security concepts this
-demonstrates, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it all
-fits together, and **[docs/CASE_STUDY.md](docs/CASE_STUDY.md)** for the
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it all fits
+together, and **[docs/CASE_STUDY.md](docs/CASE_STUDY.md)** for the
 research behind this version: what already exists, what this project
 adds, whether the coverage and speed are actually sufficient, and every
 limitation found along the way.
@@ -30,7 +31,8 @@ engine/     the policy engine: collectors, custom rules, ML risk model,
             decision strategy, reporting (this is "our own system")
 dashboard/  static dashboard generator, deployed to GitHub Pages
 demo/       offline demo scenarios + a script to replay them
-docs/       architecture + report
+docs/       technical docs for the system itself: architecture, case study
+assets/     project logo (SVG, dark- and light-background variants)
 .github/
   workflows/secure-pipeline.yml   the actual CI/CD pipeline
 ```

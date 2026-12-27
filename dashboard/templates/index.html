@@ -3,14 +3,28 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Secure CI/CD Pipeline — Dashboard</title>
+<title>SenDev — Secure CI/CD Pipeline Dashboard</title>
+<link rel="icon" href="static/logo-mark.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="static/dashboard.css" />
+<script>
+  (function () {
+    var saved = localStorage.getItem("sendev-theme");
+    var theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.setAttribute("data-theme", theme);
+  })();
+</script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <h1>Secure CI/CD Pipeline <span class="subtitle">build &amp; supply-chain risk dashboard</span></h1>
-      <div id="repo-pill" class="repo-pill"></div>
+      <div class="brand">
+        <img src="static/logo-mark.svg" alt="" class="brand-mark" width="32" height="32" />
+        <h1>SenDev <span class="subtitle">build &amp; supply-chain risk dashboard</span></h1>
+      </div>
+      <div class="topbar-right">
+        <div id="repo-pill" class="repo-pill"></div>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle light/dark theme"></button>
+      </div>
     </div>
   </header>
 
@@ -48,8 +62,8 @@
   </main>
 
   <footer>
-    Generated automatically by <code>dashboard/generate_dashboard.py</code> as the final stage of the
-    secure CI/CD pipeline. This page never has write access to anything — Quarantine reviews and
+    Generated automatically by <code>dashboard/generate_dashboard.py</code> as the final stage of SenDev,
+    the secure CI/CD pipeline. This page never has write access to anything — Quarantine reviews and
     remediation PRs happen through GitHub itself, linked from each run below.
   </footer>
 

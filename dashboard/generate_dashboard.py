@@ -47,6 +47,7 @@ def build(runs_dir: Path, out_dir: Path):
 
     shutil.copy(HERE / "static" / "dashboard.css", out_dir / "static" / "dashboard.css")
     shutil.copy(HERE / "static" / "dashboard.js", out_dir / "static" / "dashboard.js")
+    shutil.copy(HERE / "static" / "logo-mark.svg", out_dir / "static" / "logo-mark.svg")
 
     data_js = "window.__RUNS__ = " + json.dumps(runs) + ";"
     (out_dir / "static" / "data.js").write_text(data_js, encoding="utf-8")
